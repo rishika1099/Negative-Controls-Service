@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Negative Controls as a Service</title>
+<link rel="stylesheet" href="viz.css">
+<style>
+  svg { display:block; width:100%; height:auto; }
+  .two { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  @media(max-width:700px){ .two{ grid-template-columns:1fr; } }
+  .world h3 { margin:0 0 4px; font-family:var(--mono); font-size:14px; }
+  .world .verdict-line { font-size:13px; margin:0 0 12px; }
+  .row { display:flex; justify-content:space-between; padding:7px 0; border-bottom:1px solid var(--rule); font-size:13.5px; }
+  .row .v { font-family:var(--mono); }
+  .fired { color:var(--fail); font-weight:600; } .silent { color:var(--pass); font-weight:600; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Negative Controls as a Service</h1>
+    <p class="sub" id="sub"></p>
+  </header>
+  <div class="kpis" id="kpis"></div>
+
+  <section>
+    <h2>The falsification tests your analysis should have failed</h2>
+    <p class="lede">A negative-control outcome is something the treatment cannot affect; a
+      negative-control exposure cannot affect the outcome. Run the same adjusted analysis on them, and a
+      non-zero estimate is direct evidence of residual confounding, because there is no real effect for it
+      to find. Two worlds are analysed, one clean and one with hidden confounding, so the verdict can be
+      checked.</p>
+    <div class="two" id="worlds"></div>
+    <div class="verdict" id="verdict"></div>
+  </section>
+
+  <section>
+    <h2>Why the E-value alone is not enough</h2>
+    <p class="lede">The E-value asks how strong an unmeasured confounder would need to be to explain the
+      effect away. It is useful, but on its own it can be reassuring for exactly the wrong reason.</p>
+    <div class="card"><div class="verdict" id="evalue-note" style="margin:0"></div></div>
+  </section>
+
+  <footer id="footer"></footer>
+</div>
+
+<script src="data.js"></script>
+<script>
+(function () {
+  const C = window.CONTROLS;
+  const W = C.worlds;
+  document.getElementById("sub").innerHTML =
+    `observational simulator, true effect ${C.true_effect} &middot; auto negative controls + E-value + sensitivity &middot; ` +
+    `service ${C.service_correct ? "correct" : "incorrect"} &middot; generated ${C.generated}`;
+
+  const clean = W.clean, conf = W.confounded;
+  const kpis = [
+    { h: "Clean effect estimate", v: clean.effect.estimate.toFixed(2), n: `true ${C.true_effect}, bias ${clean.bias >= 0 ? "+" : ""}${clean.bias.toFixed(2)}`, cls: "pass" },
+    { h: "Confounded estimate", v: conf.effect.estimate.toFixed(2), n: `true ${C.true_effect}, bias ${conf.bias >= 0 ? "+" : ""}${conf.bias.toFixed(2)}`, cls: "fail" },
+    { h: "Controls fire when", v: conf.negative_controls.any_fired && !clean.negative_controls.any_fired ? "confounded only" : "?", n: "correct behaviour", cls: C.service_correct ? "pass" : "fail" },
+    { h: "Service", v: C.service_correct ? "correct" : "wrong", n: "silent clean, fire confounded", cls: C.service_correct ? "pass" : "fail" },
+  ];
+  document.getElementById("kpis").innerHTML = kpis
+    .map((k) => `<div class="kpi"><h3>${k.h}</h3><div class="v ${k.cls || ""}">${k.v}</div><div class="n">${k.n}</div></div>`)
+    .join("");
+
+  function worldPanel(name, w) {
+    const nc = w.negative_controls;
+    const fired = nc.any_fired;
+    const div = document.createElement("div");
+    div.className = "card world";
+    div.innerHTML = `<h3>${name} world (U strength ${w.u_strength})</h3>
+      <p class="verdict-line ${fired ? "" : ""}" style="color:${fired ? "var(--fail)" : "var(--pass)"}">
+        negative controls ${fired ? "FIRED &mdash; residual confounding detected" : "silent &mdash; no confounding signal"}</p>
+      <div class="row"><span>treatment effect</span><span class="v">${w.effect.estimate.toFixed(2)} [${w.effect.ci_low.toFixed(2)}, ${w.effect.ci_high.toFixed(2)}]</span></div>
+      <div class="row"><span>bias vs truth</span><span class="v" style="color:${Math.abs(w.bias) > 0.2 ? "var(--fail)" : "var(--pass)"}">${w.bias >= 0 ? "+" : ""}${w.bias.toFixed(2)}</span></div>
+      <div class="row"><span>control OUTCOME (want 0)</span><span class="v ${nc.control_outcome.significant ? "fired" : "silent"}">${nc.control_outcome.estimate.toFixed(2)}${nc.control_outcome.significant ? " *" : ""}</span></div>
+      <div class="row"><span>control EXPOSURE (want 0)</span><span class="v ${nc.control_exposure.significant ? "fired" : "silent"}">${nc.control_exposure.estimate.toFixed(2)}${nc.control_exposure.significant ? " *" : ""}</span></div>
+      <div class="row"><span>E-value</span><span class="v">${w.e_value.toFixed(2)}</span></div>`;
+    return div;
+  }
+  const wrap = document.getElementById("worlds");
+  wrap.appendChild(worldPanel("clean", clean));
+  wrap.appendChild(worldPanel("confounded", conf));
+
+  document.getElementById("verdict").innerHTML =
+    `<b>The controls stay silent in the clean world and fire in the confounded one.</b> ` +
+    `In the confounded world the treatment appears to "affect" a negative-control outcome by ${conf.negative_controls.control_outcome.estimate.toFixed(2)}, which is impossible for a real effect and directly exposes the residual confounding that also inflated the main estimate from ${C.true_effect} to ${conf.effect.estimate.toFixed(2)}. In the clean world both controls sit at zero and the main estimate is unbiased. Any observational result without these tests is decoration.`;
+
+  document.getElementById("evalue-note").innerHTML =
+    `<b>The confounded effect has the HIGHER E-value (${conf.e_value.toFixed(2)} vs ${clean.e_value.toFixed(2)}).</b> ` +
+    `Because the E-value grows with the size of the estimate, a badly confounded, inflated effect looks more robust by that measure alone, exactly backwards. The negative controls catch what the E-value misses: they respond to the confounding directly rather than to the magnitude of the (possibly spurious) effect. The two belong together, and the service runs both.`;
+
+  document.getElementById("footer").textContent =
+    `run in ${C.runtime_seconds}s · adjusted OLS effects, negative-control falsification, E-value + sensitivity · results/controls.json`;
+})();
+</script>
+</body>
+</html>
